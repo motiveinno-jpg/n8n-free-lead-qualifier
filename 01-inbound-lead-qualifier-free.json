@@ -1,0 +1,373 @@
+{
+  "name": "Inbound Lead Qualifier (Free) — Claude + n8n",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Inbound Lead Qualifier — Free workflow\n\n**Flow:** Webhook → Claude → structured score + draft reply\n\n**Use it when:** a lead arrives from your website form, landing page, or ad.\n\n**Input (POST JSON):** `name`, `email`, `company`, `message`, `source`\n\n**Output:**\n- `qualification.score` (0–100) and `temperature` (Hot / Warm / Cold)\n- `qualification.summary`, `signals`, `missing_info`\n- `recommended_next_step`\n- `draft_reply.subject` + `.body` — a draft for a human to review\n\n**Safety:** this workflow never sends email. The draft is returned to the caller and flagged `review_required: true`.\n\n**Privacy:** the lead fields (`name`, `email`, `company`, `source`, `message`) are sent to Anthropic's Messages API (`https://api.anthropic.com/v1/messages`) to generate the score and draft. Don't send data you are not allowed to share with that API.",
+        "height": 560,
+        "width": 420,
+        "color": 4
+      },
+      "id": "fe1b6472-0751-560f-b8da-f0a4685c3b56",
+      "name": "📌 01 · Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -940,
+        -460
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Setup (2 minutes)\n\n1. **API key** — add `ANTHROPIC_API_KEY` to your n8n environment (self-hosted) and restart. The Claude node sends the header `x-api-key: {{ $env.ANTHROPIC_API_KEY }}`. On n8n Cloud `$env` is not available: create an n8n **Variable** named `ANTHROPIC_API_KEY` and change the header value to `={{ $vars.ANTHROPIC_API_KEY }}`, or use a Header Auth credential instead.\n2. **Model** — set inside the \"Validate & Build Prompt\" node (`claude-sonnet-4-5`). Change it there if you prefer another model.\n3. **Import** — n8n → Workflows → Import from File (or paste the JSON onto the canvas).\n4. **Test** — click \"Execute workflow\" (this listens on the TEST url), then run:\n\n```\ncurl -X POST \"<TEST_URL>\" -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"Dana Whitfield\",\"email\":\"dana@example.com\",\"company\":\"Brightline Marketing\",\"message\":\"We need help automating our client intake. Budget around $5k and we want to start next month. Can you help?\",\"source\":\"website-contact-form\"}'\n```\n\n5. **Go live** — save the workflow and toggle **Active**. Production URL: `POST https://<your-n8n-host>/webhook/inbound-lead-qualifier-free`\n6. **Bad request** — missing `name`, an invalid `email` or a missing `message` returns HTTP 400 with the exact validation message.",
+        "height": 560,
+        "width": 1060,
+        "color": 5
+      },
+      "id": "e863c348-5c2f-579c-9064-cbc481a7d632",
+      "name": "📌 01 · Setup & test",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        -460
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inbound-lead-qualifier-free",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "81e852af-aad2-5362-80d9-44f4f4e9f012",
+      "name": "Webhook — New Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "d4d08f47-e446-5532-b542-f81d130a1f60"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 01 · Validate the incoming webhook payload and build the Claude request body.\nconst raw = $input.first().json;\n\n// n8n Webhook (v2) puts the JSON payload under .body. Fall back to the raw object if needed.\nlet p = raw.body;\nif (typeof p === 'string') {\n  try { p = JSON.parse(p); } catch (e) { p = null; }\n}\nif (!p || typeof p !== 'object' || Array.isArray(p)) p = raw;\n\nconst lead = {\n  name: String(p.name || '').trim(),\n  email: String(p.email || '').trim(),\n  company: String(p.company || '').trim(),\n  source: String(p.source || 'website').trim(),\n  message: String(p.message || '').trim(),\n};\n\nconst errors = [];\nif (!lead.name) errors.push('\"name\" is required');\nif (!lead.email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(lead.email)) errors.push('\"email\" must be a valid email address');\nif (!lead.message) errors.push('\"message\" is required');\nif (lead.message && lead.message.length < 10) errors.push('\"message\" is too short (minimum 10 characters)');\nif (lead.message.length > 8000) errors.push('\"message\" is too long (maximum 8000 characters)');\n\nif (errors.length) {\n  return [{ json: { valid: false, error: errors.join('; ') } }];\n}\n\nconst system = `You are a senior B2B sales qualification analyst for a small professional services business. You evaluate inbound leads and write a ready-to-review first reply.\n\nScore each lead from 0 to 100 using this rubric:\n- Commercial / budget signal: 0-25\n- Urgency or timeline: 0-20\n- Fit with a small B2B service business: 0-25\n- Authority / company context: 0-15\n- Clarity of need and message quality: 0-15\n\nTemperature: Hot = 70-100, Warm = 40-69, Cold = 0-39.\n\nRules:\n- Be honest and conservative. Do not inflate scores. If information is missing, list it in \"missing_info\" and keep confidence low.\n- The draft reply is a suggestion for a human to review and send. Never say it has been sent.\n- The draft reply must be polite, specific to the lead's message, and 90-150 words.\n- It may ask at most two clarifying questions and propose one concrete next step.\n- Never invent prices, credentials, case studies, discounts, availability, or guarantees.\n- Write in the same language as the lead's message.\n\nReturn ONLY valid JSON (no markdown fences, no commentary) with exactly this shape:\n{\n  \"score\": <integer 0-100>,\n  \"temperature\": \"Hot\" | \"Warm\" | \"Cold\",\n  \"summary\": \"<2-3 sentences>\",\n  \"signals\": [\"<positive or negative signal found in the lead>\"],\n  \"missing_info\": [\"<information to ask for or verify>\"],\n  \"recommended_next_step\": \"<one concrete action for the sales owner>\",\n  \"draft_reply\": {\n    \"subject\": \"<reply subject line>\",\n    \"body\": \"<plain-text reply, 90-150 words>\"\n  }\n}`;\n\nconst user = `NEW INBOUND LEAD\nName: ${lead.name}\nEmail: ${lead.email}\nCompany: ${lead.company || '(not provided)'}\nSource: ${lead.source}\nReceived at: ${new Date().toISOString()}\n\nMessage:\n<message>\n${lead.message}\n</message>`;\n\nconst body = {\n  model: 'claude-sonnet-4-5',\n  max_tokens: 1500,\n  system,\n  messages: [{ role: 'user', content: user }],\n};\n\nreturn [{ json: { valid: true, lead, body } }];\n",
+        "options": {}
+      },
+      "id": "dee960bd-76ed-5e45-bcce-f3546ea8d557",
+      "name": "Validate & Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "91e17c38-01fa-55cf-acb1-0f51f09c0865",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "82a808d6-00b4-58c5-a9f6-e5d7a81fa1de",
+      "name": "Valid lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.ANTHROPIC_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "85d6e018-7d7e-52ca-bfec-01364f399d21",
+      "name": "Claude API — Qualify Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 01 · Parse Claude's JSON answer into a clean, review-ready lead object.\nconst res = $input.first().json;\nconst lead = $('Validate & Build Prompt').first().json.lead;\n\nif (!res || !Array.isArray(res.content)) {\n  throw new Error('Unexpected response from Anthropic API: ' + JSON.stringify(res).slice(0, 400));\n}\n\nconst text = res.content\n  .filter((c) => c.type === 'text')\n  .map((c) => c.text)\n  .join('\\n')\n  .trim();\n\nlet data = null;\nconst cleaned = text.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```\\s*$/, '').trim();\ntry {\n  data = JSON.parse(cleaned);\n} catch (e) {\n  const start = cleaned.indexOf('{');\n  const end = cleaned.lastIndexOf('}');\n  if (start !== -1 && end > start) {\n    try { data = JSON.parse(cleaned.slice(start, end + 1)); } catch (e2) { data = null; }\n  }\n}\n\nconst parseFailed = !data || typeof data !== 'object';\nif (parseFailed) {\n  data = {\n    score: null,\n    temperature: 'Warm',\n    summary: 'The model reply could not be parsed as JSON. See draft_reply.body for the raw text.',\n    signals: [],\n    missing_info: [],\n    recommended_next_step: 'Read the raw model output and re-run if needed.',\n    draft_reply: { subject: 'Re: your enquiry', body: text },\n  };\n}\n\nconst score = Number.isFinite(Number(data.score)) ? Math.max(0, Math.min(100, Math.round(Number(data.score)))) : null;\nconst temperature = ['Hot', 'Warm', 'Cold'].includes(data.temperature)\n  ? data.temperature\n  : score === null ? 'Warm' : score >= 70 ? 'Hot' : score >= 40 ? 'Warm' : 'Cold';\n\nreturn [{\n  json: {\n    ok: true,\n    lead,\n    qualification: {\n      score,\n      temperature,\n      priority_queue: temperature === 'Hot',\n      summary: data.summary || '',\n      signals: Array.isArray(data.signals) ? data.signals : [],\n      missing_info: Array.isArray(data.missing_info) ? data.missing_info : [],\n    },\n    recommended_next_step: data.recommended_next_step || '',\n    draft_reply: {\n      subject: (data.draft_reply && data.draft_reply.subject) || '',\n      body: (data.draft_reply && data.draft_reply.body) || '',\n    },\n    review_required: true,\n    draft_status: 'DRAFT ONLY - a human must review and send. This workflow never sends email.',\n    parse_fallback: parseFailed,\n    generated_at: new Date().toISOString(),\n    model: res.model || 'claude-sonnet-4-5',\n  },\n}];\n",
+        "options": {}
+      },
+      "id": "714f1908-decf-5008-913a-04833936527f",
+      "name": "Parse Qualification & Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "535ec6f1-d22a-5f4b-854c-b0abb43cc240",
+              "leftValue": "={{ $json.qualification.temperature }}",
+              "rightValue": "Hot",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "51643964-0af0-5804-8f31-e1bd09ce616c",
+      "name": "Hot lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1220,
+        40
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "8142e13e-2c8f-52f5-90cf-93a390d1d9dc",
+      "name": "Hot — notify sales (optional)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        -60
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5f90e8cc-f9a2-5a35-a5ec-f9a7efa18912",
+      "name": "Warm / Cold — review queue (optional)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "523c276b-3c9d-52c0-8b05-8508134664d1",
+      "name": "Respond — Lead JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1720,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "c02e3229-8776-5d14-89d5-de964edcb272",
+      "name": "Respond — 400 Bad Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        740,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## After the draft — optional, human-in-the-loop\n\n- **Slack alert for Hot leads** — replace the \"Hot — notify sales (optional)\" NoOp with a Slack node (chat.postMessage to your #sales channel). Post only score, summary and next step — not the draft body.\n- **Save the draft for review** — after the \"Warm / Cold — review queue (optional)\" NoOp, add a Gmail node (**Create Draft** — never Send), a Notion node (Create Page) or a Google Sheets node. Map `draft_reply.subject` and `draft_reply.body`.\n- **Respond to Webhook** must stay the last executed step on every branch so the caller receives the JSON.\n- Never auto-send the generated draft.",
+        "height": 300,
+        "width": 1250,
+        "color": 3
+      },
+      "id": "8c2d9741-2e5d-5b4b-8c2f-b3dff6224123",
+      "name": "📌 01 · After the draft",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        560
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook — New Lead": {
+      "main": [
+        [
+          {
+            "node": "Validate & Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Valid lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid lead?": {
+      "main": [
+        [
+          {
+            "node": "Claude API — Qualify Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — 400 Bad Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API — Qualify Lead": {
+      "main": [
+        [
+          {
+            "node": "Parse Qualification & Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Qualification & Draft": {
+      "main": [
+        [
+          {
+            "node": "Hot lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot lead?": {
+      "main": [
+        [
+          {
+            "node": "Hot — notify sales (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warm / Cold — review queue (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot — notify sales (optional)": {
+      "main": [
+        [
+          {
+            "node": "Respond — Lead JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warm / Cold — review queue (optional)": {
+      "main": [
+        [
+          {
+            "node": "Respond — Lead JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "versionId": "c3804381-24bc-40e7-8e33-3b3affef386a"
+}
