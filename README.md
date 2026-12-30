@@ -41,7 +41,7 @@ Built for n8n v1.x (Cloud or self-hosted Community Edition). The canvas includes
 ## Model and provider
 
 - **Provider:** Anthropic — Messages API, `POST https://api.anthropic.com/v1/messages` (header `anthropic-version: 2023-06-01`)
-- **Model:** `claude-sonnet-4-5`, `max_tokens: 1500`, HTTP timeout 120 s
+- **Model:** `claude-sonnet-5-6`, `max_tokens: 1500`, HTTP timeout 120 s
 - No streaming, no tool use, no temperature override
 - Usage is billed by Anthropic to the owner of the API key
 
@@ -132,7 +132,7 @@ HTTP 200 returns one JSON object. Sample output (illustrative — the model's wo
   "draft_status": "DRAFT ONLY - a human must review and send. This workflow never sends email.",
   "parse_fallback": false,
   "generated_at": "2026-12-29T13:10:00.000Z",
-  "model": "claude-sonnet-4-5"
+  "model": "claude-sonnet-5-6"
 }
 ```
 
@@ -162,10 +162,14 @@ The lead's `name`, `email`, `company`, `source`, `message`, and the request time
 - No retry or backoff: an Anthropic outage or rate limit fails that request.
 - Once active, the webhook path is public: the workflow has no auth, rate limiting, captcha, or duplicate-submission check. Put a proxy or rate limit in front of it if you expose it to the internet.
 - One lead per call, `message` capped at 8,000 characters, no attachments, no streaming, no tool use.
-- The model string is a snapshot (`claude-sonnet-4-5`) — update it when Anthropic changes model names.
+- The model string is a snapshot (`claude-sonnet-5-6`) — update it when Anthropic changes model names.
 - Built for n8n v1.x; older versions are untested.
 - The draft reply follows the language of the lead's message (the prompt asks for that), while the JSON keys stay in English.
 - Not a spam filter: a junk message still gets scored (probably Cold) and still costs one API call.
+
+## If you want the rest of the set
+
+This workflow is free and complete on its own (MIT). I also packaged four more Claude + n8n workflows for small-business admin — daily morning briefing, proposal draft generator, competitor news digest, support reply assistant — as the **Small Business AI Ops Pack** ($39 one-time, 14-day refund): https://ai-ops-pack.pages.dev
 
 ## License
 
